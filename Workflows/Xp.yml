@@ -1,0 +1,126 @@
+name: XP
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Посчитать опыт
+        env:
+          TOKEN: ${{ github.token }}
+          LOGIN: ${{ github.repository_owner }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, datetime as dt, urllib.request
+
+          YEAR = "2027"
+          USER = os.environ["LOGIN"]
+          now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          end = min(now, YEAR + "-12-31T23:59:59Z")
+
+          QUERY = """
+          query($login: String!, $from: DateTime!, $to: DateTime!) {
+            user(login: $login) {
+              contributionsCollection(from: $from, to: $to) {
+                totalCommitContributions
+                totalPullRequestContributions
+                totalIssueContributions
+                totalPullRequestReviewContributions
+                contributionCalendar { weeks { contributionDays { date contributionCount } } }
+              }
+              repositories(first: 100, ownerAffiliations: OWNER, privacy: PUBLIC, isFork: false) {
+                nodes {
+                  createdAt
+                  stargazers(first: 100, orderBy: {field: STARRED_AT, direction: DESC}) {
+                    edges { starredAt node { login } }
+                  }
+                  forks(first: 50, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { createdAt } }
+                  releases(first: 30, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { createdAt isDraft } }
+                }
+              }
+            }
+          }
+          """
+
+          body = json.dumps({"query": QUERY, "variables": {
+              "login": USER, "from": YEAR + "-01-01T00:00:00Z", "to": end}}).encode()
+          req = urllib.request.Request("https://api.github.com/graphql", body,
+              {"Authorization": "Bearer " + os.environ["TOKEN"]})
+          reply = json.load(urllib.request.urlopen(req))
+          if "errors" in reply:
+              raise SystemExit(reply["errors"])
+          user = reply["data"]["user"]
+          c = user["contributionsCollection"]
+          repos = user["repositories"]["nodes"]
+          this_year = lambda date: date.startswith(YEAR)
+
+          stats = [  # название, количество, опыт за штуку
+              ("💾 Коммиты", c["totalCommitContributions"], 10),
+              ("🔀 Pull request", c["totalPullRequestContributions"], 50),
+              ("🐞 Issues", c["totalIssueContributions"], 10),
+              ("🔍 Ревью", c["totalPullRequestReviewContributions"], 20),
+              ("📦 Новые репозитории", sum(this_year(r["createdAt"]) for r in repos), 50),
+              ("🚀 Релизы", sum(this_year(x["createdAt"]) and not x["isDraft"]
+                               for r in repos for x in r["releases"]["nodes"]), 500),
+              ("⭐ Звёзды", sum(this_year(e["starredAt"]) and e["node"]["login"].lower() != USER.lower()
+                               for r in repos for e in r["stargazers"]["edges"]), 100),
+              ("🍴 Форки", sum(this_year(f["createdAt"]) for r in repos for f in r["forks"]["nodes"]), 100),
+          ]
+          count = {name.split(" ", 1)[1]: n for name, n, _ in stats}
+
+          streak = best = 0
+          for week in c["contributionCalendar"]["weeks"]:
+              for day in week["contributionDays"]:
+                  if this_year(day["date"]):
+                      streak = streak + 1 if day["contributionCount"] else 0
+                      best = max(best, streak)
+
+          xp = sum(n * price for _, n, price in stats)
+          level, rest = xp // 500 + 1, xp % 500
+          bar = "🟩" * (rest // 50) + "⬜" * (10 - rest // 50)
+
+          achievements = [
+              ("Начало положено", "первый коммит", count["Коммиты"] >= 1),
+              ("Сотня", "100 коммитов", count["Коммиты"] >= 100),
+              ("Первый релиз", "выпустить версию проекта", count["Релизы"] >= 1),
+              ("Первая звезда", "кто-то оценил проект", count["Звёзды"] >= 1),
+              ("Нас заметили", "10 звёзд", count["Звёзды"] >= 10),
+              ("Последователь", "кто-то сделал форк", count["Форки"] >= 1),
+              ("Неделя в строю", "7 дней подряд", best >= 7),
+              ("Месяц в строю", "30 дней подряд", best >= 30),
+          ]
+
+          lines = ["## 🧙 Персонаж", "",
+                   f"**{USER}** · уровень **{level}** · всего **{xp} XP**", "",
+                   f"{bar} {rest} / 500 XP", "",
+                   f"🔥 Лучшая серия: {best} дн.", "",
+                   "## 📊 Статистика", "", "| Что | Сколько | XP |", "|---|---|---|"]
+          lines += [f"| {name} | {n} | {n * price} |" for name, n, price in stats]
+          lines += ["", "## 🏆 Ачивки", ""]
+          lines += [f"- {'✅' if done else '🔒'} **{name}**: {how}" for name, how, done in achievements]
+          block = "<!--XP:START-->\n" + "\n".join(lines) + "\n<!--XP:END-->"
+
+          text = open("README.md", encoding="utf-8").read()
+          text, found = re.subn(r"<!--XP:START-->.*?<!--XP:END-->", lambda m: block, text, flags=re.S)
+          if not found:
+              raise SystemExit("В README.md нет меток XP:START и XP:END")
+          open("README.md", "w", encoding="utf-8").write(text)
+          PY
+
+      - name: Сохранить
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          git diff --cached --quiet || (git commit -m "Обновление опыта" && git push)
