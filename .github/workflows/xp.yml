@@ -26,8 +26,10 @@ jobs:
 
           YEAR = "2027"
           USER = os.environ["LOGIN"]
-          now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-          end = min(now, YEAR + "-12-31T23:59:59Z")
+          TZ = dt.timezone(dt.timedelta(hours=3))  # год считается по времени UTC+3
+          start = YEAR + "-01-01T00:00:00+03:00"
+          now = dt.datetime.now(TZ).isoformat(timespec="seconds")
+          end = min(now, YEAR + "-12-31T23:59:59+03:00")
 
           QUERY = """
           query($login: String!, $from: DateTime!, $to: DateTime!) {
@@ -54,7 +56,7 @@ jobs:
           """
 
           body = json.dumps({"query": QUERY, "variables": {
-              "login": USER, "from": YEAR + "-01-01T00:00:00Z", "to": end}}).encode()
+              "login": USER, "from": start, "to": end}}).encode()
           req = urllib.request.Request("https://api.github.com/graphql", body,
               {"Authorization": "Bearer " + os.environ["TOKEN"]})
           reply = json.load(urllib.request.urlopen(req))
